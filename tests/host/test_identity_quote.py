@@ -139,6 +139,15 @@ class IdentityAndQuote(unittest.TestCase):
         resp = av.request("127.0.0.1", self.gw.port, {"type": "quote", "nonce": "00"})
         self.assertIn("error", resp)
 
+    def test_oversized_request_refused_before_it_is_read(self):
+        """A request may announce at most aegisd.MAX_REQUEST bytes: more is refused at once, not read."""
+        import socket
+        import struct
+        with socket.create_connection(("127.0.0.1", self.gw.port), timeout=5) as c:
+            c.sendall(struct.pack(">I", aegisd.MAX_REQUEST + 1))
+            resp = wire.recv(c)
+        self.assertIn("too large", resp.get("error", ""))
+
     def test_trickling_clients_do_not_hold_the_service(self):
         """Every client slot taken by a client that sends a byte every 0.5 s (a 1 MiB request announced): each is
         cut off when its request has not arrived within the deadline, and a quote is served again."""

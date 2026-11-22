@@ -241,8 +241,12 @@ def make_quote(rec, sk, hw, nonce_hex, key_claims=None):
     return {"body": body, "sig": mldsa.sign(sk, wire.LABEL_QUOTE, wire.canonical(body)).hex()}
 
 
+# the largest request the service answers is {"type": "quote", "nonce": <64 hex digits>}, about 60 bytes
+MAX_REQUEST = 1024
+
+
 def handle(conn, rec, sk, hw, key_claims=None):
-    req = wire.recv(conn)
+    req = wire.recv(conn, MAX_REQUEST)
     kind = req.get("type")
     if kind == "identity":
         wire.send(conn, rec)
