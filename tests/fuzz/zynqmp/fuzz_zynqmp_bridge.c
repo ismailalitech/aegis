@@ -38,8 +38,8 @@
  * replaces it, a PQCHAL that takes the quote the exchange was to continue), each of which costs the gateway its
  * session; "ERR bad-request" or "ERR cred no-exchange" to a short PQKEMFIN tells whether an exchange is pending.
  *
- * Checks besides the sanitizers: every reply is one line ending in "\n", at most AEGIS_TA_REPLY_MAX + 1 bytes, of
- * printable ASCII; a request longer than AEGIS_TA_LINE_MAX is answered "ERR too-long"; the gateway's own exchange,
+ * Checks besides the sanitizers: the bridge sets a send timeout on a connection before it sends; every reply is one
+ * line ending in "\n", at most AEGIS_TA_REPLY_MAX + 1 bytes, of printable ASCII; a request longer than AEGIS_TA_LINE_MAX is answered "ERR too-long"; the gateway's own exchange,
  * when nothing came between its PQKEMINIT and its PQKEMFIN and the clock did not run back past the session's start,
  * ends in PQKEMOK.
  */
@@ -81,12 +81,21 @@ static struct {
 	size_t out_len;
 	int pending;         /* a connection waits for accept() */
 	int lie;             /* the secure side reports a longer reply than it had room for */
+	int sndtimeo;        /* the bridge set a send timeout on this connection */
 } S;
+
+static int fz_setsockopt(int fd, int l, int o, const void *v, socklen_t n)
+{
+	(void)v; (void)n;
+	if (fd == FZ_CONN && l == SOL_SOCKET && o == SO_SNDTIMEO)
+		S.sndtimeo = 1;
+	return 0;
+}
 static jmp_buf done;
 static unsigned piece_ctr;
 
 static int fz_socket(int d, int t, int p) { (void)d; (void)t; (void)p; return FZ_LISTEN; }
-static int fz_setsockopt(int fd, int l, int o, const void *v, socklen_t n) { (void)fd; (void)l; (void)o; (void)v; (void)n; return 0; }
+static int fz_setsockopt(int fd, int l, int o, const void *v, socklen_t n);
 static int fz_bind(int fd, const struct sockaddr *a, socklen_t n) { (void)fd; (void)a; (void)n; return 0; }
 static int fz_listen(int fd, int b) { (void)fd; (void)b; return 0; }
 
@@ -131,6 +140,8 @@ static ssize_t fz_send(int fd, const void *buf, size_t n, int flags)
 	(void)flags;
 	if (fd != FZ_CONN)
 		DIE("send(%d)", fd);
+	if (!S.sndtimeo)
+		DIE("a reply sent without a send timeout on the connection");
 	if (S.out_len + n > AEGIS_TA_REPLY_MAX + 1)
 		DIE("the bridge sends %zu bytes, more than its reply buffer", S.out_len + n);
 	memcpy(S.out + S.out_len, buf, n);
@@ -215,6 +226,7 @@ static void deliver(void)
 
 	S.at = 0;
 	S.out_len = 0;
+	S.sndtimeo = 0;
 	S.pending = 1;
 	if (!setjmp(done))
 		bridge_main(2, argv);

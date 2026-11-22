@@ -123,9 +123,15 @@ int main(int argc, char **argv)
 		size_t out_len;
 		long n;
 		int c = accept(srv, NULL, NULL);
+		struct timeval stv = { .tv_sec = READ_DEADLINE_S };
 
 		if (c < 0)
 			continue;
+		/* a peer that does not read its reply must not hold the bridge either */
+		if (setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv)) != 0) {
+			close(c);
+			continue;
+		}
 		n = read_line(c);
 		if (n < 0) {
 			send_all(c, "ERR too-long\n", 13);

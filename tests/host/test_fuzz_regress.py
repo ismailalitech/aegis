@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The inputs in tests/fuzz/regress/ replayed through the fuzz harnesses they were found with, built with ASan and
-UBSan: each one crashed a harness before its fix and must run clean now.
+UBSan: each one crashed a harness (or failed one of its checks) before its fix and must run clean now.
 
   regress/zynqmp/   ZYNQMP=1 tests/fuzz/run.sh (zynqmp/fuzz_zynqmp_bridge.c): the ZynqMP bridge, the TA's entry
                     point and the core
@@ -46,7 +46,8 @@ class FuzzRegress(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, "%s:\n%s" % (os.path.basename(path), r.stderr[-3000:]))
 
     def test_zynqmp_bridge(self):
-        """The bridge never reads or writes past its reply buffer, whatever size the secure side reports."""
+        """The bridge never reads or writes past its reply buffer, whatever size the secure side reports, and sets a
+        send timeout on every connection before it answers."""
         self.replay("ZYNQMP", "zynqmp")
 
 
