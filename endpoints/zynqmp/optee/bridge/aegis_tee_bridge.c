@@ -6,6 +6,9 @@
  * measurement: it is a pipe.
  *   aegis_tee_bridge [port]
  */
+#if !defined(_GNU_SOURCE) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* clock_gettime */
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -16,6 +19,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <tee_client_api.h>
@@ -41,15 +45,33 @@ static int send_all(int fd, const char *p, size_t n)
 	return 0;
 }
 
-/* read up to the first line end; returns the line length, -1 if too long or the peer closed early */
+/* The whole request must arrive within this time. A receive timeout alone restarts with every byte, and the bridge
+ * serves one connection at a time: one byte every few seconds held it for hours (R5-2, slow-loris). */
+#define READ_DEADLINE_S 5
+
+/* read up to the first line end; returns the line length, -1 if too long, too slow or the peer closed early */
 static long read_line(int fd)
 {
+	struct timespec end, now;
 	size_t n = 0;
 
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	end.tv_sec += READ_DEADLINE_S;
 	while (n < sizeof(line)) {
-		ssize_t k = recv(fd, line + n, sizeof(line) - n, 0);
+		struct timeval tv;
+		long long left_us;
+		ssize_t k;
 		char *nl;
 
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		left_us = (long long)(end.tv_sec - now.tv_sec) * 1000000 + (end.tv_nsec - now.tv_nsec) / 1000;
+		if (left_us <= 0)
+			return -1;
+		tv.tv_sec = (time_t)(left_us / 1000000);
+		tv.tv_usec = (suseconds_t)(left_us % 1000000);
+		if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0)
+			return -1;
+		k = recv(fd, line + n, sizeof(line) - n, 0);
 		if (k <= 0)
 			return -1;
 		nl = memchr(line + n, '\n', (size_t)k);
@@ -97,7 +119,6 @@ int main(int argc, char **argv)
 	printf("AEGIS-TEE-BRIDGE ready on %d\n", port);
 	fflush(stdout);
 	for (;;) {
-		struct timeval tv = { .tv_sec = 5 };
 		TEEC_Operation op = { 0 };
 		size_t out_len;
 		long n;
@@ -105,7 +126,6 @@ int main(int argc, char **argv)
 
 		if (c < 0)
 			continue;
-		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 		n = read_line(c);
 		if (n < 0) {
 			send_all(c, "ERR too-long\n", 13);
