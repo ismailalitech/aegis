@@ -139,6 +139,35 @@ class IdentityAndQuote(unittest.TestCase):
         resp = av.request("127.0.0.1", self.gw.port, {"type": "quote", "nonce": "00"})
         self.assertIn("error", resp)
 
+    def test_trickling_clients_do_not_hold_the_service(self):
+        """Every client slot taken by a client that sends a byte every 0.5 s (a 1 MiB request announced): each is
+        cut off when its request has not arrived within the deadline, and a quote is served again."""
+        import socket
+        import struct
+        import time
+        gw = Gateway(FakeHardware())
+        stop = threading.Event()
+
+        def trickle():
+            try:
+                with socket.create_connection(("127.0.0.1", gw.port), timeout=10) as c:
+                    c.sendall(struct.pack(">I", 1 << 20))
+                    while not stop.wait(0.5):
+                        c.sendall(b" ")
+            except OSError:
+                pass
+        ts = [threading.Thread(target=trickle, daemon=True) for _ in range(aegisd.MAX_CLIENTS)]
+        for t in ts:
+            t.start()
+        time.sleep(aegisd.CLIENT_TIMEOUT_S + 1.5)
+        try:
+            resp, nonce, el = av.fresh_quote("127.0.0.1", gw.port)
+        except (OSError, ValueError) as e:
+            resp = {"error": repr(e)}
+        finally:
+            stop.set()
+        self.assertNotIn("error", resp)
+
 
 if __name__ == "__main__":
     unittest.main()
