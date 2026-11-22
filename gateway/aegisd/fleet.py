@@ -456,6 +456,35 @@ def query_session(ep, timeout=10.0):
     return p[1], p[2]
 
 
+def session_report(ep, state_dir, timeout=10.0):
+    """What "fleet.py session" prints for one entry: this verifier's stored session against the endpoint's. PQSESSION
+    is answered to anyone and in the clear, so its two values prove nothing: whoever answers in the endpoint's place
+    can send the expected ones. The session is reported alive, and the same, only after a heartbeat whose KMAC
+    verifies under this verifier's session key."""
+    meta = os.path.join(state_dir, "credentials", ep["name"] + ".json")
+    keyf = os.path.join(state_dir, "credentials", ep["name"] + ".session")
+    mine = None
+    if os.path.exists(meta):
+        with open(meta) as f:
+            mine = json.load(f)
+    try:
+        sid, ch = query_session(ep, timeout)
+    except (OSError, ValueError) as e:
+        sid, ch = None, str(e)
+    alive, hb = False, "no session stored"
+    if mine and os.path.exists(keyf):
+        try:
+            with open(keyf, "rb") as f:
+                _, ctr = heartbeat(ep, f.read(), timeout)
+            alive, hb = True, "valid, counter %d" % ctr
+        except (OSError, ValueError) as e:
+            hb = "failed: %s" % e
+    return {"endpoint": ep["name"], "gateway_session_id": mine and mine["session_id"], "endpoint_session_id": sid,
+            "heartbeat": hb, "session_alive": alive,
+            "same_session": alive and sid == mine["session_id"],
+            "same_credential": alive and ch == mine["credential_sha3_256"]}
+
+
 def check_components(claims, allowed):
     """allowed: list of {type, measurement_value, signer_id}. Returns list of reasons."""
     reasons = []
@@ -2221,15 +2250,7 @@ def main(argv=None):
         for ep in policy["endpoints"]:
             if not ep.get("provision") or ep.get("disabled") is True:
                 continue            # a disabled entry is not contacted, by this command either
-            meta = os.path.join(state_dir, "credentials", ep["name"] + ".json")
-            mine = json.load(open(meta)) if os.path.exists(meta) else None
-            try:
-                sid, ch = query_session(ep)
-            except (OSError, ValueError) as e:
-                sid, ch = None, str(e)
-            print(json.dumps({"endpoint": ep["name"], "gateway_session_id": mine and mine["session_id"],
-                              "endpoint_session_id": sid, "same_session": bool(mine) and sid == mine["session_id"],
-                              "same_credential": bool(mine) and ch == mine["credential_sha3_256"]}, indent=1))
+            print(json.dumps(session_report(ep, state_dir), indent=1))
         return 0
     if a.cmd == "check":
         # what the strict profile rules refuse in this policy, without contacting any endpoint
