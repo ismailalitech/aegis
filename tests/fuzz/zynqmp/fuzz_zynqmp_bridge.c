@@ -34,6 +34,10 @@
  *      the bridge must answer "ERR ..." and stay within its buffer
  * The pieces' sizes come from sel and a counter.
  *
+ * Seeds g2-*: a peer's request between the gateway's (a PQKEMFIN that uses up the pending exchange, a PQKEMINIT that
+ * replaces it, a PQCHAL that takes the quote the exchange was to continue), each of which costs the gateway its
+ * session; "ERR bad-request" or "ERR cred no-exchange" to a short PQKEMFIN tells whether an exchange is pending.
+ *
  * Checks besides the sanitizers: every reply is one line ending in "\n", at most AEGIS_TA_REPLY_MAX + 1 bytes, of
  * printable ASCII; a request longer than AEGIS_TA_LINE_MAX is answered "ERR too-long"; the gateway's own exchange,
  * when nothing came between its PQKEMINIT and its PQKEMFIN and the clock did not run back past the session's start,
