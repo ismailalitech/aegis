@@ -376,5 +376,54 @@ class AdmissionTtl(unittest.TestCase):
         self.assertRegex(block, r"\btimeout \d+[smh]\b")
 
 
+class ReplyDeadline(unittest.TestCase):
+    """A request's timeout covers the whole reply: an endpoint that trickles bytes (one every 0.2 s, never a line
+    end) does not hold the verifier, which serves its endpoints one after the other, beyond it."""
+
+    def trickler(self, seconds):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def loop():
+            import time
+            c, _ = srv.accept()
+            with c:
+                c.recv(4096)
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < seconds:
+                    try:
+                        c.sendall(b"P")
+                    except OSError:
+                        return
+                    time.sleep(0.2)
+        threading.Thread(target=loop, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def test_trickling_endpoint_cut_off_at_the_timeout(self):
+        import time
+        port = self.trickler(6.0)
+        t0 = time.monotonic()
+        with self.assertRaises(OSError):
+            fleet._request("127.0.0.1", port, "PQKEY", 1.0)
+        self.assertLess(time.monotonic() - t0, 3.0)
+
+    def test_reply_never_read_beyond_the_limit(self):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def answer():
+            c, _ = srv.accept()
+            with c:
+                c.recv(4096)
+                c.sendall(b"X" * 70000 + b"\n")
+        threading.Thread(target=answer, daemon=True).start()
+        line = fleet._request("127.0.0.1", srv.getsockname()[1], "PQKEY", 5.0, limit=4096)
+        self.assertEqual(len(line), 4096)
+
+
 if __name__ == "__main__":
     unittest.main()

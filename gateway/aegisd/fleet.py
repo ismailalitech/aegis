@@ -201,15 +201,22 @@ BUSY_BACKOFF_S = (0.4, 1.2)  # random pause before each retry, so two verifiers 
 
 def _send_line(host, port, line, timeout, limit):
     """One request line on a fresh connection; the first reply line. EndpointBusy if the endpoint reset the connection
-    or closed it without a byte."""
+    or closed it without a byte. timeout is for the whole exchange, connection to reply: a socket timeout alone
+    restarts with every byte, so an endpoint (or whoever answers in its place) sending a byte now and then held the
+    loop, and every other endpoint's attestation with it, for limit x timeout seconds."""
     got = False
+    deadline = time.monotonic() + timeout
     try:
         with socket.create_connection((host, port), timeout=timeout) as s:
-            s.settimeout(timeout)
+            s.settimeout(max(deadline - time.monotonic(), 0.001))
             s.sendall(line + b"\n")
             buf = b""
             while b"\n" not in buf and len(buf) < limit:
-                chunk = s.recv(min(limit, 65536))
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise socket.timeout("no reply line within %g s" % timeout)
+                s.settimeout(left)
+                chunk = s.recv(min(limit - len(buf), 65536))
                 if not chunk:
                     break
                 got = True
