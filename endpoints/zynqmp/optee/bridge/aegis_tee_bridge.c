@@ -118,6 +118,10 @@ int main(int argc, char **argv)
 		op.params[1].tmpref.buffer = reply;
 		op.params[1].tmpref.size = AEGIS_TA_REPLY_MAX;
 		r = TEEC_InvokeCommand(&sess, AEGIS_TA_CMD_LINE, &op, &origin);
+		/* libteec passes on the size the secure side reports, also one beyond the buffer it was given: such a
+		 * reply is refused here, never read or extended past the buffer (found by tests/fuzz, ZYNQMP=1) */
+		if (r == TEEC_SUCCESS && op.params[1].tmpref.size > AEGIS_TA_REPLY_MAX)
+			r = TEEC_ERROR_GENERIC;
 		if (r == TEEC_SUCCESS) {
 			out_len = op.params[1].tmpref.size;
 		} else {

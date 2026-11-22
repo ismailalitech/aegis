@@ -30,7 +30,8 @@
  *   7  how the next connection is delivered, one byte: bits 0-1 the end (0 nothing more: the bridge's receive
  *      timeout, 1 the peer closes, 2 a receive error, 3 a line end only after the request, as sent), bit 2 "\r\n",
  *      bit 3 bytes after the line end, bit 4 one byte per recv(); bit 5: the secure side reports a reply longer than
- *      the room it was given (TEEC_SUCCESS with a size beyond it), which a real libteec passes on to the bridge
+ *      the room it was given (TEEC_SUCCESS with a size beyond it), which a real libteec passes on to the bridge:
+ *      the bridge must answer "ERR ..." and stay within its buffer
  * The pieces' sizes come from sel and a counter.
  *
  * Checks besides the sanitizers: every reply is one line ending in "\n", at most AEGIS_TA_REPLY_MAX + 1 bytes, of
@@ -269,9 +270,12 @@ static const char *request(const char *text, size_t n, unsigned sel)
 	too_long = whole && n > AEGIS_TA_LINE_MAX;
 	memset(&F, 0, sizeof(F));
 	deliver();
-	if (S.lie)
-		return NULL; /* the bridge sent what it was told: nothing to read in it */
 	check_reply(too_long);
+	if (S.lie) {
+		if (strncmp(reply_text, "ERR ", 4))
+			DIE("a reply the secure side over-reported was sent: %.40s", reply_text);
+		return NULL;
+	}
 	return whole ? reply_text : NULL;
 }
 
@@ -519,8 +523,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
 				S.lie = (int)F.lie;
 				memset(&F, 0, sizeof(F));
 				deliver();
-				if (!S.lie)
-					check_reply(whole && nl && line_len > AEGIS_TA_LINE_MAX);
+				check_reply(whole && nl && line_len > AEGIS_TA_LINE_MAX);
+				if (S.lie && strncmp(reply_text, "ERR ", 4))
+					DIE("a reply the secure side over-reported was sent: %.40s", reply_text);
 			}
 			G.clean = 0;
 			break;
