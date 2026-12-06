@@ -201,15 +201,22 @@ BUSY_BACKOFF_S = (0.4, 1.2)  # random pause before each retry, so two verifiers 
 
 def _send_line(host, port, line, timeout, limit):
     """One request line on a fresh connection; the first reply line. EndpointBusy if the endpoint reset the connection
-    or closed it without a byte."""
+    or closed it without a byte. timeout is for the whole exchange, connection to reply: a socket timeout alone
+    restarts with every byte, so an endpoint (or whoever answers in its place) sending a byte now and then held the
+    loop, and every other endpoint's attestation with it, for limit x timeout seconds."""
     got = False
+    deadline = time.monotonic() + timeout
     try:
         with socket.create_connection((host, port), timeout=timeout) as s:
-            s.settimeout(timeout)
+            s.settimeout(max(deadline - time.monotonic(), 0.001))
             s.sendall(line + b"\n")
             buf = b""
             while b"\n" not in buf and len(buf) < limit:
-                chunk = s.recv(min(limit, 65536))
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise socket.timeout("no reply line within %g s" % timeout)
+                s.settimeout(left)
+                chunk = s.recv(min(limit - len(buf), 65536))
                 if not chunk:
                     break
                 got = True
@@ -447,6 +454,35 @@ def query_session(ep, timeout=10.0):
     if len(p) != 4 or p[0] != "PQSESSION" or p[3] != "END":
         raise ValueError("no session: %r" % " ".join(p)[:40])
     return p[1], p[2]
+
+
+def session_report(ep, state_dir, timeout=10.0):
+    """What "fleet.py session" prints for one entry: this verifier's stored session against the endpoint's. PQSESSION
+    is answered to anyone and in the clear, so its two values prove nothing: whoever answers in the endpoint's place
+    can send the expected ones. The session is reported alive, and the same, only after a heartbeat whose KMAC
+    verifies under this verifier's session key."""
+    meta = os.path.join(state_dir, "credentials", ep["name"] + ".json")
+    keyf = os.path.join(state_dir, "credentials", ep["name"] + ".session")
+    mine = None
+    if os.path.exists(meta):
+        with open(meta) as f:
+            mine = json.load(f)
+    try:
+        sid, ch = query_session(ep, timeout)
+    except (OSError, ValueError) as e:
+        sid, ch = None, str(e)
+    alive, hb = False, "no session stored"
+    if mine and os.path.exists(keyf):
+        try:
+            with open(keyf, "rb") as f:
+                _, ctr = heartbeat(ep, f.read(), timeout)
+            alive, hb = True, "valid, counter %d" % ctr
+        except (OSError, ValueError) as e:
+            hb = "failed: %s" % e
+    return {"endpoint": ep["name"], "gateway_session_id": mine and mine["session_id"], "endpoint_session_id": sid,
+            "heartbeat": hb, "session_alive": alive,
+            "same_session": alive and sid == mine["session_id"],
+            "same_credential": alive and ch == mine["credential_sha3_256"]}
 
 
 def check_components(claims, allowed):
@@ -2214,15 +2250,7 @@ def main(argv=None):
         for ep in policy["endpoints"]:
             if not ep.get("provision") or ep.get("disabled") is True:
                 continue            # a disabled entry is not contacted, by this command either
-            meta = os.path.join(state_dir, "credentials", ep["name"] + ".json")
-            mine = json.load(open(meta)) if os.path.exists(meta) else None
-            try:
-                sid, ch = query_session(ep)
-            except (OSError, ValueError) as e:
-                sid, ch = None, str(e)
-            print(json.dumps({"endpoint": ep["name"], "gateway_session_id": mine and mine["session_id"],
-                              "endpoint_session_id": sid, "same_session": bool(mine) and sid == mine["session_id"],
-                              "same_credential": bool(mine) and ch == mine["credential_sha3_256"]}, indent=1))
+            print(json.dumps(session_report(ep, state_dir), indent=1))
         return 0
     if a.cmd == "check":
         # what the strict profile rules refuse in this policy, without contacting any endpoint

@@ -282,6 +282,30 @@ class ZynqmpTaPort(unittest.TestCase):
         self.assertEqual(ask(self.port, "X" * 20000), "ERR too-long")
         self.assertEqual(ask(self.port, "PQKEMFIN 00 00"), "ERR cred no-exchange")
 
+    def test_10_a_slow_peer_holds_the_bridge_at_most_its_deadline(self):
+        """The whole request must arrive within the bridge's deadline (5 s): a peer that sends a byte every second
+        is cut off then, not after a receive timeout per byte (slow-loris), and the next client is served."""
+        import time
+        port, _ = self.start()
+        t0 = time.monotonic()
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
+            got = b""
+            for _ in range(12):
+                try:
+                    s.sendall(b"P")
+                except OSError:
+                    break
+                s.settimeout(1.0)
+                try:
+                    got = s.recv(64)
+                except socket.timeout:
+                    continue
+                break
+            held = time.monotonic() - t0
+        self.assertEqual(got, b"ERR too-long\n")
+        self.assertLess(held, 8.0)
+        self.assertTrue(ask(port, "PQKEY").startswith("PQKEY "))
+
 
 if __name__ == "__main__":
     unittest.main()

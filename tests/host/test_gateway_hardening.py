@@ -376,5 +376,106 @@ class AdmissionTtl(unittest.TestCase):
         self.assertRegex(block, r"\btimeout \d+[smh]\b")
 
 
+class ReplyDeadline(unittest.TestCase):
+    """A request's timeout covers the whole reply: an endpoint that trickles bytes (one every 0.2 s, never a line
+    end) does not hold the verifier, which serves its endpoints one after the other, beyond it."""
+
+    def trickler(self, seconds):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def loop():
+            import time
+            c, _ = srv.accept()
+            with c:
+                c.recv(4096)
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < seconds:
+                    try:
+                        c.sendall(b"P")
+                    except OSError:
+                        return
+                    time.sleep(0.2)
+        threading.Thread(target=loop, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def test_trickling_endpoint_cut_off_at_the_timeout(self):
+        import time
+        port = self.trickler(6.0)
+        t0 = time.monotonic()
+        with self.assertRaises(OSError):
+            fleet._request("127.0.0.1", port, "PQKEY", 1.0)
+        self.assertLess(time.monotonic() - t0, 3.0)
+
+    def test_reply_never_read_beyond_the_limit(self):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def answer():
+            c, _ = srv.accept()
+            with c:
+                c.recv(4096)
+                c.sendall(b"X" * 70000 + b"\n")
+        threading.Thread(target=answer, daemon=True).start()
+        line = fleet._request("127.0.0.1", srv.getsockname()[1], "PQKEY", 5.0, limit=4096)
+        self.assertEqual(len(line), 4096)
+
+
+class SessionReport(unittest.TestCase):
+    """fleet.py session: the endpoint's PQSESSION values are public and unauthenticated, so the session is reported
+    alive and the same only after a heartbeat that verifies under this verifier's session key."""
+
+    def endpoint(self, key, sid, ch):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        self.addCleanup(srv.close)
+
+        def loop():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                with c:
+                    req = c.recv(4096).split(b"\n")[0].decode().split()
+                    if req[0] == "PQSESSION":
+                        c.sendall(("PQSESSION %s %s END\n" % (sid, ch)).encode())
+                    elif req[0] == "PQHB":
+                        nonce, ctr, st = bytes.fromhex(req[1]), (7).to_bytes(8, "little"), b"fw=x"
+                        tag = fleet.heartbeat_tag("kmac256", key, nonce, ctr, st)
+                        c.sendall(("PQHB %s %s %s END\n" % (st.hex(), ctr.hex(), tag.hex())).encode())
+        threading.Thread(target=loop, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def report(self, endpoint_key):
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "credentials"))
+        mine = {"session_id": "11" * 32, "credential_sha3_256": "22" * 32}
+        with open(os.path.join(d, "credentials", "ep.json"), "w") as f:
+            json.dump(mine, f)
+        with open(os.path.join(d, "credentials", "ep.session"), "wb") as f:
+            f.write(b"\x05" * 32)
+        port = self.endpoint(endpoint_key, mine["session_id"], mine["credential_sha3_256"])
+        ep = {"name": "ep", "host": "127.0.0.1", "port": port, "heartbeat_mac": "kmac256"}
+        return fleet.session_report(ep, d, timeout=5)
+
+    def test_public_values_alone_are_not_the_session(self):
+        r = self.report(b"\x06" * 32)       # answers PQSESSION as expected, but does not hold the key
+        self.assertEqual(r["endpoint_session_id"], "11" * 32)
+        self.assertFalse(r["session_alive"])
+        self.assertFalse(r["same_session"])
+        self.assertFalse(r["same_credential"])
+        self.assertIn("tag invalid", r["heartbeat"])
+
+    def test_the_session_holder_is_reported(self):
+        r = self.report(b"\x05" * 32)
+        self.assertTrue(r["session_alive"] and r["same_session"] and r["same_credential"], r)
+
+
 if __name__ == "__main__":
     unittest.main()

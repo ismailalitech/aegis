@@ -39,8 +39,9 @@ def _recv_exact(sock, n):
     return buf
 
 
-def recv(sock):
+def recv(sock, limit=MAX_MSG):
+    """One message; limit: the most its length may announce (a server passes what its requests need)."""
     (n,) = struct.unpack(">I", _recv_exact(sock, 4))
-    if n > MAX_MSG:
+    if n > limit:
         raise ValueError("message too large")
     return json.loads(_recv_exact(sock, n).decode())
