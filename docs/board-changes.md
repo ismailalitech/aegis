@@ -83,3 +83,15 @@ temporary slot it deletes again.
 
 Nothing written to eFUSEs, BBRAM, the QSPI flash or the U-Boot environment (U-Boot `setenv` only in RAM, never
 `saveenv`; our U-Boot has no environment at all). The TE0790 adapters' EEPROMs were never touched.
+
+## Gateway (PolarFire SoC Discovery Kit): 24h soak
+
+| Change | Undo |
+|---|---|
+| 23 November 2026: credential lifetime shortened to 600 s for the soak via a new drop-in `/etc/systemd/system/aegis-fleet.service.d/soak-lifetime.conf` (the previous drop-in `signed-policy.conf` kept as `/root/aegis-backup-signed-policy-20261122-235700.conf` on the gateway) | `rm /etc/systemd/system/aegis-fleet.service.d/soak-lifetime.conf && systemctl daemon-reload && systemctl restart aegis-fleet`; sessions renew back to 3600 s within ~5 min |
+
+## Gateway (PolarFire SoC Discovery Kit): 24h soak restore
+
+| Change | Undo |
+|---|---|
+| 24 November 2026, 07:28 UTC: soak finished (PASS, see evidence/soak-20261123/report.md); credential-lifetime drop-in removed (`soak-lifetime.conf`, backed up on the gateway as `/root/aegis-backup-soak-lifetime-20261124.conf`), `systemctl daemon-reload && systemctl restart aegis-fleet`; `signed-policy.conf` untouched (sha256 identical before/after). All three endpoints re-admitted with no verdict gap, sessions re-issued at the normal 3600 s lifetime by ~07:33 UTC | re-apply the same drop-in (see the 23 Nov soak-start entry above) if another soak is needed |

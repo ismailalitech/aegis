@@ -34,6 +34,7 @@ Every document below is in this directory unless a path says otherwise.
 | [`audit-and-policy.md`](audit-and-policy.md) | the signed audit log and the signed policy |
 | [`vlan-enforcement.md`](vlan-enforcement.md) | network enforcement with one port and a VLAN switch |
 | [`soak-and-watchdogs.md`](soak-and-watchdogs.md) | the watchdogs and the 24-hour soak: what it catches, pass and fail, how to run it (a 3-hour run: [`../evidence/soak-20261121/`](../evidence/soak-20261121/NOTE.md); the 24-hour run: [`../evidence/soak-20261123/`](../evidence/soak-20261123/README.md)) |
+| [`project-closure.md`](project-closure.md) | the final state, what was not run (the soak on the last images), the known limits in one place |
 
 ## The Prover SDK (for device makers)
 
