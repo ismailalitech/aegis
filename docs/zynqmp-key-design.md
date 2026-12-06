@@ -80,8 +80,11 @@ U-Boot loads, hashed by U-Boot into the hand-off (or by OP-TEE from memory, if U
 - **OP-TEE derives every key from the full 32-byte seed** when the hand-off is valid and chip-bound
   (`huk_subkey_derive` overridden in the platform patch); otherwise its development HUK, unchanged, which gives
   the phase-A key.
-- **OP-TEE's random numbers come from a software generator seeded from a timer** (no TRNG used on this platform).
-  They feed ML-KEM key generation and the hedged ML-DSA signatures. Open: seed it from a better source (phase C).
+- **OP-TEE's random numbers come from a software generator (Fortuna) whose stock seed is only the timer** (no TRNG is
+  used on this platform). They feed ML-KEM key generation and the hedged ML-DSA signatures. The board's OP-TEE build adds
+  a platform seed (device-bound data, the measurement list and timer samples). That seed code is private and not in this
+  repository, so a build from the public patch alone falls back to the timer-only seed. It is not a hardware entropy
+  source: recorded as a known limit, not fixed.
 - **The hand-off page is not authenticated.** Until the XMPU guards it (phase C), Linux root could plant a page
   before a warm reset. The FSBL hook always overwrites it; a planted seed would also give a key the gateway's pin
   refuses.
