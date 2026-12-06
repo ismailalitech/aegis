@@ -9,6 +9,10 @@
 #   EAT=1 tests/fuzz/run.sh [seconds] [workers]     the core with its option for standard evidence
 #                                                   (-DAEGIS_EAT_COSE=1, docs/evidence-format.md): the same harness
 #                                                   and corpus, PQEAT and aegis_prover_quote_eat reachable
+#   ZYNQMP=1 tests/fuzz/run.sh [seconds] [workers]  the ZynqMP endpoint's network path: the Linux bridge's framing
+#                                                   (TCP 7444) and the OP-TEE TA's entry point in front of the core
+#                                                   (zynqmp/fuzz_zynqmp_bridge.c, corpus zynqmp/seeds/);
+#                                                   BUILD_ONLY=1 stops after the build ($FUZZ_OUT/fuzz_target)
 # Needs clang (with libFuzzer) and the mldsa-native / mlkem-native v2.0.0 trees (MLDSA_NATIVE_DIR, MLKEM_NATIVE_DIR).
 # Work files go to $FUZZ_OUT (default: a temporary directory); a crash is saved there as crash-<hash>.
 set -eu
@@ -34,7 +38,26 @@ cc -O1 $SAN -c "$SDK/src/aegis_sha256.c" -o "$OUT/sha256.o"
 cc -O1 $SAN -c "$SDK/src/aegis_kmac.c" -o "$OUT/kmac.o"
 cc -O2 -fsanitize=address,undefined -c "$SDK/crypto/mlkem_unit.c" -o "$OUT/mlkem.o"
 cc -O2 -fsanitize=address,undefined -c "$MLDSA/mldsa_native.c" -o "$OUT/mldsa.o"
-if [ "${STM32:-0}" = 1 ]; then
+if [ "${ZYNQMP:-0}" = 1 ]; then
+	# the ZynqMP endpoint's network path: the Linux bridge (TCP 7444) and the OP-TEE TA's entry point in front of the
+	# core, on the host tests' OP-TEE stand-in, with the test gateway key pinned (zynqmp/fuzz_zynqmp_bridge.c)
+	OPTEE=$ROOT/endpoints/zynqmp/optee
+	TAF=$(grep -o -- '-DAEGIS_\(MAX_MEASUREMENTS\|CLAIMS_MAX\)=[0-9a-zA-Z]*' "$OPTEE/ta/sub.mk" | tr '\n' ' ')
+	TAV=$(sed -n 's/.*-DAEGIS_DEVICE_VERSION=\\"\([^"\\]*\)\\".*/\1/p' "$OPTEE/ta/sub.mk")
+	ZI="-I$OPTEE/tests/stub -I$OPTEE/tests -I$OUT -I$OPTEE/ta -I$OPTEE/include -I$OPTEE/../handoff -I$OPTEE/bridge"
+	zc() { cc -O1 $SAN $ZI $TAF -DAEGIS_DEVICE_FW='"zynqmp-optee"' -DAEGIS_DEVICE_VERSION="\"$TAV\"" "$@"; }
+	cc -O2 -c "$HERE/stm32/gen_gw_pk.c" -o "$OUT/gen.o"
+	clang "$OUT/gen.o" "$OUT/mldsa.o" -fsanitize=address,undefined -o "$OUT/gen_gw_pk"
+	"$OUT/gen_gw_pk" > "$OUT/gateway_pk.h"
+	zc -c "$HERE/zynqmp/fuzz_zynqmp_bridge.c" -o "$OUT/h.o"
+	zc -c "$OPTEE/ta/aegis_ta.c" -o "$OUT/ta.o"
+	zc -DTEEC_InvokeCommand=tb_TEEC_InvokeCommand -DTEE_GenerateRandom=tb_unused_random \
+		-DTEE_GetSystemTime=tb_unused_time -c "$OPTEE/tests/ta_board.c" -o "$OUT/board.o"
+	clang $SAN -pthread "$OUT"/h.o "$OUT"/ta.o "$OUT"/board.o "$OUT"/sha256.o "$OUT"/kmac.o "$OUT"/mlkem.o \
+		"$OUT"/mldsa.o -o "$OUT/fuzz_target"
+	cp "$HERE"/zynqmp/seeds/* "$OUT/corpus/"
+	[ "${BUILD_ONLY:-0}" = 1 ] && exit 0
+elif [ "${STM32:-0}" = 1 ]; then
 	# the partition pins a test gateway key whose secret key the harness holds
 	cc -O2 -c "$HERE/stm32/gen_gw_pk.c" -o "$OUT/gen.o"
 	clang "$OUT/gen.o" "$OUT/mldsa.o" -fsanitize=address,undefined -o "$OUT/gen_gw_pk"

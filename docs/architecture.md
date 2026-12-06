@@ -353,5 +353,9 @@ design, are tested in network namespaces only (`tests/host/test_enforcement.sh`,
   (`docs/endpoint-expiry.md`), with the fleet service stopped for it and started again afterwards.
 - `tests/fuzz/run.sh` and `STM32=1 tests/fuzz/run.sh`: the Prover SDK's core and the STM32 port under libFuzzer, ASan
   and UBSan (also in CI). `tools/sdk_golden.py check`: the same answers as before the SDK, byte for byte.
+- `ZYNQMP=1 tests/fuzz/run.sh`: the ZynqMP endpoint's network path (the Linux bridge's framing on TCP 7444, the TA's
+  entry point, the core) under libFuzzer, ASan and UBSan; `tests/fuzz/fuzz_gateway_replies.py`: the verifier's
+  parsers of what an endpoint answers, mutational. Inputs that crashed a harness before its fix are in
+  `tests/fuzz/regress/` (`tests/host/test_fuzz_regress.py`).
 - `tools/demo.sh`: the end-to-end story on the boards in under 2 minutes.
 - Every board change and how to undo it: `docs/board-changes.md`.

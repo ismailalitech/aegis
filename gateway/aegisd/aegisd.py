@@ -241,8 +241,12 @@ def make_quote(rec, sk, hw, nonce_hex, key_claims=None):
     return {"body": body, "sig": mldsa.sign(sk, wire.LABEL_QUOTE, wire.canonical(body)).hex()}
 
 
+# the largest request the service answers is {"type": "quote", "nonce": <64 hex digits>}, about 60 bytes
+MAX_REQUEST = 1024
+
+
 def handle(conn, rec, sk, hw, key_claims=None):
-    req = wire.recv(conn)
+    req = wire.recv(conn, MAX_REQUEST)
     kind = req.get("type")
     if kind == "identity":
         wire.send(conn, rec)
@@ -256,10 +260,31 @@ MAX_CLIENTS = 8
 CLIENT_TIMEOUT_S = 3
 
 
+class _RequestDeadline:
+    """The client's connection, for handle(): the whole request must arrive within CLIENT_TIMEOUT_S. A socket timeout
+    alone restarts with every byte, so MAX_CLIENTS clients sending a byte every few seconds (the length prefix may
+    announce up to 1 MiB) held every slot for days. The answer is sent with the timeout per send as before: making
+    the quote is not the client's time."""
+
+    def __init__(self, conn):
+        self.conn, self.end = conn, time.monotonic() + CLIENT_TIMEOUT_S
+
+    def recv(self, n):
+        left = self.end - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("request not complete within %d s" % CLIENT_TIMEOUT_S)
+        self.conn.settimeout(left)
+        return self.conn.recv(n)
+
+    def sendall(self, data):
+        self.conn.settimeout(CLIENT_TIMEOUT_S)
+        return self.conn.sendall(data)
+
+
 def _serve_one(conn, rec, sk, hw, slots, key_claims=None):
     try:
         conn.settimeout(CLIENT_TIMEOUT_S)
-        handle(conn, rec, sk, hw, key_claims)
+        handle(_RequestDeadline(conn), rec, sk, hw, key_claims)
     except Exception as e:  # one bad client must not stop the service
         try:
             wire.send(conn, {"error": str(e)})

@@ -104,7 +104,9 @@ With the boards, copy `bench.env.example` to `bench.env` and set your addresses.
                                # and --with-expiry for the endpoints' session end (about 3 minutes more)
     tools/demo.sh              # the live demo (needs the boards and an STM32 programmer)
     sudo tests/host/test_enforcement.sh   # the enforcement rules in network namespaces
-    tests/fuzz/run.sh                     # fuzz the Prover SDK's protocol core (STM32=1: the STM32 port; EAT=1: with EAT)
+    tests/fuzz/run.sh                     # fuzz the Prover SDK's protocol core (STM32=1: the STM32 port; EAT=1: with EAT;
+                                          # ZYNQMP=1: the ZynqMP bridge and TA in front of it)
+    tests/fuzz/fuzz_gateway_replies.py    # fuzz the verifier's parsers of endpoint replies (no hardware)
     tools/bench_watch.py --gateway <addr> # log when the gateway or an endpoint goes quiet (--once: one check)
     tools/soak.py run --gateway <addr>    # the 24-hour soak (docs/soak-and-watchdogs.md; selftest: no hardware)
     tools/audit_anchors.py watch --key K --gateway <addr>  # keep audit-log anchors off the gateway (--selftest)
