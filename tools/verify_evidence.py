@@ -17,7 +17,7 @@ calling the registered algorithm on the Sig_structure pycose built.
 It is a second, independent reading of docs/evidence-format.md: the claim numbers and rules below were written from
 that document, not from common/eat.py.
 
-  verify_evidence.py pack DIR [--verifier-key T] [--endorser-key T] [--device-key T] [--require-signed-export]
+  verify_evidence.py pack DIR [--verifier-key T] [--endorser-key T] [--device-key T] [--require-signed-export] [--at TIME]
         an evidence pack (fleet.py export-evidence): every file against the manifest, the evidence under the device
         key, the attestation result under the verifier key, the endorsement under the endorser key, and that the
         three speak of the same device, quote and measurements. T is a key's COSE Key Thumbprint in hex, as you
@@ -26,10 +26,17 @@ that document, not from common/eat.py.
         the verifier key, and a pack whose signature fails does not verify. A pack without it (exported by Aegis 1.1)
         verifies, and the report says "export time not signed"; --require-signed-export refuses such a pack. A pack
         whose result says aegis.pack-signed (every result of a 1.2 verifier) and has no manifest.cose is refused.
+        A T that is given must be 64 hex digits and its key must be in the pack: an empty T (an unset shell
+        variable) fails, it does not switch the check off. A pack is a record of a past decision, so its result's
+        expiry is checked only with --at TIME, and the report says which.
   verify_evidence.py evidence FILE --key KEY [--nonce HEX]
-  verify_evidence.py result FILE --key KEY
-  verify_evidence.py endorsement FILE --key KEY
+  verify_evidence.py result FILE --key KEY [--at TIME | --no-expiry]
+  verify_evidence.py endorsement FILE --key KEY [--at TIME | --no-expiry]
         one object; KEY is a COSE_Key file (as in a pack's keys/) or a file with the ML-DSA-65 public key in hex.
+        A result must carry exp and not have expired, an endorsement that carries an expiry must not have: as of
+        this machine's clock, or of --at TIME (Unix time). --no-expiry skips that, and the report says so.
+
+An option that does not belong to the mode is an error (exit 2): it would otherwise be ignored without a word.
 
 Prints a JSON report; exit status 0 only if everything asked for verified.
 """
@@ -37,7 +44,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
+import time
 
 import cbor2
 from cryptography.exceptions import InvalidSignature
@@ -243,8 +252,10 @@ def check_result(data, pub, now=None):
     need(isinstance(ver.get("aegis.admitted"), bool), "attestation result: no aegis.admitted")
     need(ver["aegis.admitted"] == (status in (2, 32)), "attestation result: %s with status %s" % (
         "admitted" if ver["aegis.admitted"] else "not admitted", TIERS[status]))
-    if now is not None and 4 in claims:
-        need(now < claims[4], "attestation result: expired at %d" % claims[4])
+    need(4 not in claims or type(claims[4]) is int, "attestation result: exp is not an integer")
+    if now is not None:
+        need(4 in claims, "attestation result: no exp, so it never expires")
+        need(now < claims[4], "attestation result: expired at %d (checked as of %d)" % (claims[4], now))
     att = a.get(1005) or {}
     report = {"profile": claims[265], "iat": claims[6], "exp": claims.get(4), "verifier": {"developer": vid[0], "build": vid[1]},
               "verifier_key_sha256": hashlib.sha256(pub).hexdigest(), "kid": thumbprint(pub).hex(),
@@ -252,7 +263,8 @@ def check_result(data, pub, now=None):
               "status": TIERS[status], "trustworthiness_vector": {str(k): v for k, v in a[1001].items()},
               "details": a.get(1010), "policy_ids": a.get(1003), "admitted": ver["aegis.admitted"],
               "endpoint": ver.get("aegis.endpoint"),
-              "verifier_claims": {k: (v.hex() if isinstance(v, bytes) else v) for k, v in ver.items()}}
+              "verifier_claims": {k: (v.hex() if isinstance(v, bytes) else v) for k, v in ver.items()},
+              "expiry": expiry_note(now)}
     if 10 in a:
         report["evidence_nonce"] = a[10].hex()
     if 273 in att:
@@ -265,6 +277,10 @@ def check_result(data, pub, now=None):
         report["vector_details"] = {CATEGORIES.get(k, str(k)): v for k, v in a[1011].items()}
     report.update(aegis_1_2_claims(ver))
     return report
+
+
+def expiry_note(now):
+    return "not expired as of %d" % now if now is not None else "NOT CHECKED: no time was given (--at), or --no-expiry"
 
 
 def aegis_1_2_claims(ver):
@@ -301,15 +317,22 @@ def aegis_1_2_claims(ver):
     return out
 
 
-def check_endorsement(data, pub):
+def not_expired(expires, now):
+    need(expires is None or type(expires) is int, "endorsement: its expiry is not an integer")
+    if now is not None and expires is not None:
+        need(now < expires, "endorsement: expired at %d (checked as of %d)" % (expires, now))
+
+
+def check_endorsement(data, pub, now=None):
     if data[:1] != b"\xd2":
-        return check_legacy_endorsement(data, pub)
+        return check_legacy_endorsement(data, pub, now)
     claims, _ = open_sign1(data, pub, "endorsement")
     need(claims.get(265) == ENDORSEMENT_PROFILE, "endorsement: eat_profile is not %s" % ENDORSEMENT_PROFILE)
     need(claims.get(-82408) == hashlib.sha256(pub).digest(), "endorsement: names another endorser key")
     key = (claims.get(8) or {}).get(1)
     need(isinstance(key, dict) and key.get(1) == KTY_AKP and key.get(3) == ALG_ML_DSA_65
          and isinstance(key.get(-1), bytes) and len(key[-1]) == PK_LEN, "endorsement: cnf is not an ML-DSA-65 COSE_Key")
+    not_expired(claims.get(4), now)
     report = {"format": "aegis-endorsement-cose-v1", "profile": claims[265], "endorser": claims.get(1),
               "device": claims.get(2), "issued": claims.get(6), "expires": claims.get(4),
               "endorser_key_sha256": hashlib.sha256(pub).hexdigest(), "kid": thumbprint(pub).hex(),
@@ -317,12 +340,13 @@ def check_endorsement(data, pub):
               "device_key_sha256": hashlib.sha256(key[-1]).hexdigest(), "device_key_thumbprint": thumbprint(key[-1]).hex(),
               "kind": claims.get(-82401), "platform": claims.get(-82400), "device_state": claims.get(-82403),
               "measurements": read_components(claims.get(273), "endorsement"),
-              "evidence_nonce": claims[10].hex(), "quote_sha3_256": claims[-82404].hex()}
+              "evidence_nonce": claims[10].hex(), "quote_sha3_256": claims[-82404].hex(),
+              "expiry": expiry_note(now), "record_sha256": hashlib.sha256(data).hexdigest()}
     report["_device_key"] = key[-1]
     return report
 
 
-def check_legacy_endorsement(data, pub):
+def check_legacy_endorsement(data, pub, now=None):
     """aegis-endorsement-v1: JSON, ML-DSA-65 over "aegis-endorsement-v1" || 0x00 || canonical JSON of the body."""
     rec = json.loads(data.decode())
     need(rec.get("format") == "aegis-endorsement-v1", "endorsement: unknown format")
@@ -333,6 +357,8 @@ def check_legacy_endorsement(data, pub):
     except (InvalidSignature, ValueError):
         raise Failed("endorsement (aegis-endorsement-v1): the ML-DSA-65 signature does not verify") from None
     need(body.get("endorser_pk_sha256") == hashlib.sha256(pub).hexdigest(), "endorsement: names another endorser key")
+    not_expired(body.get("expires"), now)
+    record = json.dumps({"body": body, "sig": rec["sig"]}, sort_keys=True, separators=(",", ":")).encode()
     return {"format": "aegis-endorsement-v1 (JSON, not COSE)", "endorser": body.get("endorser"),
             "device": body.get("device"), "issued": body.get("issued"), "expires": body.get("expires"),
             "endorser_key_sha256": hashlib.sha256(pub).hexdigest(), "signature": "ML-DSA-65 valid",
@@ -341,7 +367,8 @@ def check_legacy_endorsement(data, pub):
             "measurements": [dict({"name": m["type"], "sha256": m["measurement_value"]},
                                   **({"signer": m["signer_id"]} if "signer_id" in m else {}))
                              for m in body.get("measurements", [])],
-            "quote_sha3_256": body.get("evidence", {}).get("token_sha3_256")}
+            "quote_sha3_256": body.get("evidence", {}).get("token_sha3_256"),
+            "expiry": expiry_note(now), "record_sha256": hashlib.sha256(record).hexdigest()}
 
 
 def check_pack_signature(d, man, man_bytes, result_bytes, verifier_pub, require, result_says=False):
@@ -380,7 +407,11 @@ def check_pack_signature(d, man, man_bytes, result_bytes, verifier_pub, require,
                 PACK_SIGNATURE, PACK_TYP)}
 
 
-def check_pack(d, trust, require_signed_export=False):
+def check_pack(d, trust, require_signed_export=False, now=None):
+    # an option that is given is used, also when it is empty: an unset shell variable must not switch a check off
+    for role, t in trust.items():
+        need(t is None or re.fullmatch("[0-9a-fA-F]{64}", t), "pack: --%s-key is not a COSE Key Thumbprint (64 hex "
+             "digits); an empty one does not switch the check off" % role)
     with open(os.path.join(d, "manifest.json"), "rb") as f:
         man_bytes = f.read()
     man = json.loads(man_bytes.decode())
@@ -400,14 +431,17 @@ def check_pack(d, trust, require_signed_export=False):
         if "keys/%s.cosekey" % role in files:
             keys[role] = load_key(path)
             tp = thumbprint(keys[role]).hex()
-            if trust.get(role):
+            if trust.get(role) is not None:
                 need(tp == trust[role].lower(), "pack: the %s key is not the one you trust (%s)" % (role, tp))
             report["keys"][role] = {"thumbprint": tp, "sha256": hashlib.sha256(keys[role]).hexdigest(),
-                                    "trusted": "given on the command line" if trust.get(role) else
+                                    "trusted": "given on the command line" if trust.get(role) is not None else
                                     "NOT CHECKED: taken from the pack; compare the thumbprint with the key you trust"}
     need("verifier" in keys, "pack: no verifier key")
+    # the endorser is covered below ("an endorser key was given, and the pack has no endorsement"); the device was not
+    need(trust.get("device") is None or "device" in keys, "pack: the device key you trust was given and the pack has "
+         "no keys/device.cosekey to compare it with")
     need("attestation-result.cbor" in files, "pack: no attestation result")
-    res = report["attestation_result"] = check_result(files["attestation-result.cbor"], keys["verifier"])
+    res = report["attestation_result"] = check_result(files["attestation-result.cbor"], keys["verifier"], now)
     need(res["endpoint"] == man["endpoint"], "pack: the result is for another endpoint")
     ev = None
     if "evidence.cbor" in files:
@@ -450,7 +484,7 @@ def check_pack(d, trust, require_signed_export=False):
     if "policy.json" in files:
         same("the policy file and the manifest's policy hash", hashlib.sha256(files["policy.json"]).hexdigest(),
              man["policy_now_sha256"])
-    if res.get("endorser_claims") or trust.get("endorser"):
+    if res.get("endorser_claims") or trust.get("endorser") is not None:
         need("endorsement.cbor" in files or "endorsement.json" in files,
              "pack: the result names an endorsement, or an endorser key was given, and the pack has no endorsement")
     for name in ("endorsement.cbor", "endorsement.json"):
@@ -459,6 +493,13 @@ def check_pack(d, trust, require_signed_export=False):
             en = report["endorsement"] = check_endorsement(files[name], keys["endorser"])
             en.pop("_device_key", None)
             need(en["device"] == man["endpoint"], "pack: the endorsement is for another device")
+            # the signed result names the record it was reached with; a record put in its place is caught here, also
+            # in a pack whose manifest is not signed and with no endorser thumbprint given
+            named = [c.get("aegis.record-sha256") for c in (res.get("endorser_claims") or {}).values()]
+            if any(n is not None for n in named):
+                need(en["record_sha256"] in named, "pack: the endorsement is not the record the result names "
+                                                   "(aegis.record-sha256)")
+                report["checks"].append("the endorsement is the record the result names")
             if "device" in keys:
                 same("the endorsed key and the device key", en["device_key_sha256"],
                      hashlib.sha256(keys["device"]).hexdigest())
@@ -482,23 +523,41 @@ def main(argv=None):
         ap.add_argument("--%s-key" % role, help="pack: the COSE Key Thumbprint (hex) of the %s key you trust" % role)
     ap.add_argument("--require-signed-export", action="store_true",
                     help="pack: refuse a pack whose export time is not signed (no manifest.cose)")
+    ap.add_argument("--at", help="result, endorsement: check expiry as of this Unix time (default: now); pack: check "
+                                 "the result's expiry as of this time (default: not checked)")
+    ap.add_argument("--no-expiry", action="store_true", help="result, endorsement: do not fail one that has expired")
     a = ap.parse_args(argv)
+    # an option of another mode is not ignored: "result FILE --key K --verifier-key T" would compare T with nothing
+    belongs = {"pack": {"verifier_key", "endorser_key", "device_key", "require_signed_export", "at"},
+               "evidence": {"key", "nonce"}, "result": {"key", "at", "no_expiry"},
+               "endorsement": {"key", "at", "no_expiry"}}[a.what]
+    for name, value in vars(a).items():
+        if name not in ("what", "path") and name not in belongs and value not in (None, False):
+            ap.error("--%s does not belong to %s" % (name.replace("_", "-"), a.what))
+    if a.at is not None and a.no_expiry:
+        ap.error("--at and --no-expiry exclude each other")
     try:
+        need(a.at is None or re.fullmatch("[0-9]{1,12}", a.at), "--at is not a Unix time")
+        at = None if a.at is None else int(a.at)
         if a.what == "pack":
             report = check_pack(a.path, {"verifier": a.verifier_key, "endorser": a.endorser_key, "device": a.device_key},
-                                a.require_signed_export)
+                                a.require_signed_export, at)
         else:
             if not a.key:
                 ap.error("%s needs --key" % a.what)
             pub = load_key(a.key)
             with open(a.path, "rb") as f:
                 data = f.read()
+            now = None if a.no_expiry else at if at is not None else int(time.time())
             if a.what == "evidence":
-                report = check_evidence(data, pub, bytes.fromhex(a.nonce) if a.nonce else None)
+                # a nonce that is given is compared, also when it is empty
+                report = check_evidence(data, pub, None if a.nonce is None else bytes.fromhex(a.nonce))
+                report["freshness"] = "the nonce is the one given" if a.nonce is not None else \
+                    "NOT CHECKED: no --nonce was given"
             elif a.what == "result":
-                report = check_result(data, pub)
+                report = check_result(data, pub, now)
             else:
-                report = check_endorsement(data, pub)
+                report = check_endorsement(data, pub, now)
                 report.pop("_device_key", None)
     except Failed as e:
         print(json.dumps({"verified": False, "reason": str(e)}, indent=1))
